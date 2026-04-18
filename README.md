@@ -1,11 +1,13 @@
-# Bible - Matthew (English)
+# Bible · Douay-Rheims
 
-Android app for reading the Gospel of Matthew in English, with every word tappable for:
+Android app for reading the complete Catholic Bible (Douay-Rheims, Challoner 1752).
 
-- **American IPA** pronunciation
-- **Polish** translation (chosen for the Biblical context)
-
-Long-press any word to save it to your personal glossary.
+- **All 73 books** readable (Old + New Testament, including deuterocanonicals).
+- **Matthew** is fully annotated: every word is tappable for
+  - **American IPA** pronunciation
+  - **Polish** translation (chosen for the Biblical context)
+- **Phrasal verbs in Matthew** are highlighted in the text and auto-populated into the glossary, grouped by chapter.
+- Long-press any word in Matthew to save it to your personal glossary.
 
 ## Install on your phone
 
@@ -29,12 +31,9 @@ Output: `build/app/outputs/flutter-apk/app-release.apk`.
 
 Douay-Rheims Bible (Challoner revision, 1752), sourced from [Project Gutenberg #1581](https://www.gutenberg.org/ebooks/1581). Public domain, Catholic-approved.
 
-## Dictionary
+## Assets
 
-`assets/dictionary.tsv` contains one line per word:
-
-```
-word<TAB>IPA<TAB>Polish translation
-```
-
-2090 unique word forms from the Gospel of Matthew. Next books will extend this file.
+- `assets/bible.json` - all 73 books, 35 780 verses.
+- `assets/matthew.json` - Matthew only, used for the word-by-word lookup.
+- `assets/dictionary.tsv` - 2090 unique word forms from Matthew; format `word<TAB>IPA<TAB>Polish`.
+- `assets/phrasal_matthew.tsv` - phrasal-verb occurrences in Matthew; format `chapter<TAB>verse<TAB>phrase<TAB>Polish`.

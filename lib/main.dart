@@ -1,4 +1,5 @@
-// Bible - Matthew. Tap or long-press any word for American IPA + Polish.
+// Bible - Douay-Rheims. 73 books readable; Matthew has tappable words
+// (IPA + Polish) and phrasal-verb highlights auto-saved to the glossary.
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,9 @@ const kInk = Color(0xFF1F1E1B);
 const kAccent = Color(0xFF3A5A40);
 const kGold = Color(0xFFB8860B);
 const kMuted = Color(0xFF6B6A63);
+const kPhrasal = Color(0xFF7B3F00);
+
+const kMatthewKey = 'Matthew';
 
 void main() => runApp(const BibleApp());
 
@@ -27,10 +31,20 @@ class Chapter {
 }
 
 class Book {
+  final int index;
+  final String key;
   final String name;
-  final String translation;
+  final String section; // 'OT' | 'NT'
+  final String group;
   final List<Chapter> chapters;
-  const Book({required this.name, required this.translation, required this.chapters});
+  const Book({
+    required this.index,
+    required this.key,
+    required this.name,
+    required this.section,
+    required this.group,
+    required this.chapters,
+  });
 }
 
 class WordEntry {
@@ -40,29 +54,53 @@ class WordEntry {
   const WordEntry(this.word, this.ipa, this.pl);
 }
 
-// ─── Services ────────────────────────────────────────────────────────────────
+class PhrasalEntry {
+  final int chapter;
+  final int verse;
+  final String phrase;
+  final String pl;
+  const PhrasalEntry(this.chapter, this.verse, this.phrase, this.pl);
+
+  String get key => '$chapter:$verse:${phrase.toLowerCase()}';
+}
+
 class BibleData {
-  final Book book;
-  final Map<String, WordEntry> dict;
-  const BibleData(this.book, this.dict);
+  final List<Book> books;
+  final String translation;
+  final Map<String, WordEntry> dict; // for Matthew
+  final List<PhrasalEntry> phrasals; // for Matthew, in order
+  const BibleData({
+    required this.books,
+    required this.translation,
+    required this.dict,
+    required this.phrasals,
+  });
+
+  Book get matthew => books.firstWhere((b) => b.key == kMatthewKey);
 }
 
 Future<BibleData> loadBibleData() async {
-  final rawJson = await rootBundle.loadString('assets/matthew.json');
+  final rawJson = await rootBundle.loadString('assets/bible.json');
   final data = json.decode(rawJson) as Map<String, dynamic>;
-  final chapters = <Chapter>[];
-  for (final c in (data['chapters'] as List)) {
-    final verses = <Verse>[];
-    for (final v in (c['verses'] as List)) {
-      verses.add(Verse((v['v'] as num).toInt(), v['t'] as String));
+  final books = <Book>[];
+  for (final b in (data['books'] as List)) {
+    final chapters = <Chapter>[];
+    for (final c in (b['chapters'] as List)) {
+      final verses = <Verse>[];
+      for (final v in (c['verses'] as List)) {
+        verses.add(Verse((v['v'] as num).toInt(), v['t'] as String));
+      }
+      chapters.add(Chapter((c['chapter'] as num).toInt(), verses));
     }
-    chapters.add(Chapter((c['chapter'] as num).toInt(), verses));
+    books.add(Book(
+      index: (b['index'] as num).toInt(),
+      key: b['key'] as String,
+      name: b['name'] as String,
+      section: b['section'] as String,
+      group: b['group'] as String,
+      chapters: chapters,
+    ));
   }
-  final book = Book(
-    name: data['book'] as String? ?? 'Matthew',
-    translation: data['translation'] as String? ?? 'Douay-Rheims',
-    chapters: chapters,
-  );
 
   final rawTsv = await rootBundle.loadString('assets/dictionary.tsv');
   final dict = <String, WordEntry>{};
@@ -73,7 +111,27 @@ Future<BibleData> loadBibleData() async {
     final w = parts[0].trim();
     dict[w] = WordEntry(w, parts[1].trim(), parts[2].trim());
   }
-  return BibleData(book, dict);
+
+  final rawPhr = await rootBundle.loadString('assets/phrasal_matthew.tsv');
+  final phrasals = <PhrasalEntry>[];
+  for (final line in const LineSplitter().convert(rawPhr)) {
+    if (line.trim().isEmpty) continue;
+    final parts = line.split('\t');
+    if (parts.length < 4) continue;
+    phrasals.add(PhrasalEntry(
+      int.parse(parts[0].trim()),
+      int.parse(parts[1].trim()),
+      parts[2],
+      parts[3].trim(),
+    ));
+  }
+
+  return BibleData(
+    books: books,
+    translation: data['translation'] as String? ?? 'Douay-Rheims',
+    dict: dict,
+    phrasals: phrasals,
+  );
 }
 
 class Glossary extends ChangeNotifier {
@@ -135,7 +193,7 @@ class _BibleAppState extends State<BibleApp> {
       scaffoldBackgroundColor: kCream,
     );
     return MaterialApp(
-      title: 'Bible - Matthew',
+      title: 'Bible · Douay-Rheims',
       debugShowCheckedModeBanner: false,
       theme: base.copyWith(
         appBarTheme: const AppBarTheme(
@@ -167,7 +225,7 @@ class _BibleAppState extends State<BibleApp> {
   }
 }
 
-// ─── Home ────────────────────────────────────────────────────────────────────
+// ─── Home: book picker ───────────────────────────────────────────────────────
 class HomeScreen extends StatelessWidget {
   final BibleData data;
   final Glossary glossary;
@@ -175,9 +233,12 @@ class HomeScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ot = data.books.where((b) => b.section == 'OT').toList();
+    final nt = data.books.where((b) => b.section == 'NT').toList();
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Bible · Matthew', style: TextStyle(fontWeight: FontWeight.w600)),
+        title: const Text('Bible', style: TextStyle(fontWeight: FontWeight.w600)),
         actions: [
           IconButton(
             icon: const Icon(Icons.menu_book_rounded),
@@ -191,56 +252,192 @@ class HomeScreen extends StatelessWidget {
         ],
       ),
       body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'The Holy Gospel According to\nSaint Matthew',
-                    style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600, color: kInk, height: 1.2),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    data.book.translation,
-                    style: const TextStyle(fontSize: 12, color: kMuted, fontStyle: FontStyle.italic),
-                  ),
-                  const SizedBox(height: 10),
-                  const Text(
-                    'Tap a word: American IPA + Polish.\nLong-press to save it to your glossary.',
-                    style: TextStyle(fontSize: 13, color: kMuted, height: 1.35),
-                  ),
-                ],
-              ),
+            const Text(
+              'Douay-Rheims Bible',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600, color: kInk, height: 1.2),
             ),
-            Expanded(
-              child: GridView.builder(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                  crossAxisCount: 4,
-                  mainAxisSpacing: 10,
-                  crossAxisSpacing: 10,
-                  childAspectRatio: 1,
-                ),
-                itemCount: data.book.chapters.length,
-                itemBuilder: (context, i) {
-                  final ch = data.book.chapters[i];
-                  return _ChapterTile(
-                    number: ch.number,
-                    verseCount: ch.verses.length,
-                    onTap: () {
-                      Navigator.of(context).push(MaterialPageRoute(
-                        builder: (_) => ChapterScreen(data: data, chapter: ch, glossary: glossary),
-                      ));
-                    },
-                  );
-                },
-              ),
+            const SizedBox(height: 4),
+            Text(
+              data.translation,
+              style: const TextStyle(fontSize: 12, color: kMuted, fontStyle: FontStyle.italic),
             ),
+            const SizedBox(height: 10),
+            const Text(
+              'All 73 books readable. Matthew: tap words for IPA + Polish; phrasal verbs auto-save to the glossary.',
+              style: TextStyle(fontSize: 13, color: kMuted, height: 1.35),
+            ),
+            const SizedBox(height: 18),
+            _SectionHeader(title: 'Old Testament', count: ot.length),
+            ..._groupedBooks(context, ot),
+            const SizedBox(height: 10),
+            _SectionHeader(title: 'New Testament', count: nt.length),
+            ..._groupedBooks(context, nt),
           ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _groupedBooks(BuildContext context, List<Book> books) {
+    final groups = <String, List<Book>>{};
+    for (final b in books) {
+      groups.putIfAbsent(b.group, () => []).add(b);
+    }
+    final out = <Widget>[];
+    groups.forEach((group, list) {
+      out.add(Padding(
+        padding: const EdgeInsets.fromLTRB(4, 12, 4, 6),
+        child: Text(
+          group.toUpperCase(),
+          style: const TextStyle(fontSize: 11, color: kMuted, letterSpacing: 1.2, fontWeight: FontWeight.w700),
+        ),
+      ));
+      for (final b in list) {
+        out.add(_BookTile(book: b, data: data, glossary: glossary));
+      }
+    });
+    return out;
+  }
+}
+
+class _SectionHeader extends StatelessWidget {
+  final String title;
+  final int count;
+  const _SectionHeader({required this.title, required this.count});
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(0, 8, 0, 0),
+      child: Row(
+        children: [
+          Text(title.toUpperCase(),
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, letterSpacing: 1.3, color: kAccent)),
+          const SizedBox(width: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(
+              color: const Color(0xFFE8DFC4),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text('$count',
+                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: kInk)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BookTile extends StatelessWidget {
+  final Book book;
+  final BibleData data;
+  final Glossary glossary;
+  const _BookTile({required this.book, required this.data, required this.glossary});
+
+  @override
+  Widget build(BuildContext context) {
+    final isMatthew = book.key == kMatthewKey;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Material(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: () {
+            Navigator.of(context).push(MaterialPageRoute(
+              builder: (_) => BookScreen(book: book, data: data, glossary: glossary),
+            ));
+          },
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFFE0D9C2)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        book.name,
+                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: kInk),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '${book.chapters.length} chapter${book.chapters.length == 1 ? '' : 's'}',
+                        style: const TextStyle(fontSize: 11, color: kMuted),
+                      ),
+                    ],
+                  ),
+                ),
+                if (isMatthew) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: kAccent.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Text(
+                      'IPA + PL',
+                      style: TextStyle(fontSize: 10, color: kAccent, fontWeight: FontWeight.w700, letterSpacing: 0.5),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                const Icon(Icons.chevron_right_rounded, color: kMuted),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ─── Book: chapter grid ──────────────────────────────────────────────────────
+class BookScreen extends StatelessWidget {
+  final Book book;
+  final BibleData data;
+  final Glossary glossary;
+  const BookScreen({super.key, required this.book, required this.data, required this.glossary});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(book.name, maxLines: 1, overflow: TextOverflow.ellipsis)),
+      body: SafeArea(
+        child: GridView.builder(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 4,
+            mainAxisSpacing: 10,
+            crossAxisSpacing: 10,
+            childAspectRatio: 1,
+          ),
+          itemCount: book.chapters.length,
+          itemBuilder: (context, i) {
+            final ch = book.chapters[i];
+            return _ChapterTile(
+              number: ch.number,
+              verseCount: ch.verses.length,
+              onTap: () {
+                Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => ChapterScreen(
+                    book: book,
+                    data: data,
+                    chapter: ch,
+                    glossary: glossary,
+                  ),
+                ));
+              },
+            );
+          },
         ),
       ),
     );
@@ -282,28 +479,46 @@ class _ChapterTile extends StatelessWidget {
 
 // ─── Chapter view ────────────────────────────────────────────────────────────
 class ChapterScreen extends StatelessWidget {
+  final Book book;
   final BibleData data;
   final Chapter chapter;
   final Glossary glossary;
-  const ChapterScreen({super.key, required this.data, required this.chapter, required this.glossary});
+  const ChapterScreen({
+    super.key,
+    required this.book,
+    required this.data,
+    required this.chapter,
+    required this.glossary,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final isMatthew = book.key == kMatthewKey;
+    // Phrasals that occur in this chapter (sorted by verse)
+    final phrasals = isMatthew
+        ? data.phrasals.where((p) => p.chapter == chapter.number).toList()
+        : const <PhrasalEntry>[];
+
     return Scaffold(
-      appBar: AppBar(title: Text('Matthew · Chapter ${chapter.number}')),
+      appBar: AppBar(title: Text('${book.name} · ${chapter.number}')),
       body: SafeArea(
         child: ListView.builder(
           padding: const EdgeInsets.fromLTRB(18, 8, 18, 28),
           itemCount: chapter.verses.length,
           itemBuilder: (context, i) {
             final v = chapter.verses[i];
+            final versePhrasals =
+                phrasals.where((p) => p.verse == v.number).toList();
             return Padding(
               padding: const EdgeInsets.only(bottom: 14),
               child: _VerseLine(
+                bookName: book.name,
                 chapterNumber: chapter.number,
                 verse: v,
-                dict: data.dict,
+                dict: isMatthew ? data.dict : const {},
+                phrasals: versePhrasals,
                 glossary: glossary,
+                tappable: isMatthew,
               ),
             );
           },
@@ -314,20 +529,26 @@ class ChapterScreen extends StatelessWidget {
 }
 
 class _VerseLine extends StatelessWidget {
+  final String bookName;
   final int chapterNumber;
   final Verse verse;
   final Map<String, WordEntry> dict;
+  final List<PhrasalEntry> phrasals;
   final Glossary glossary;
+  final bool tappable;
+
   const _VerseLine({
+    required this.bookName,
     required this.chapterNumber,
     required this.verse,
     required this.dict,
+    required this.phrasals,
     required this.glossary,
+    required this.tappable,
   });
 
   @override
   Widget build(BuildContext context) {
-    final tokens = _tokenize(verse.text);
     final spans = <InlineSpan>[];
     spans.add(TextSpan(
       text: '${verse.number}  ',
@@ -339,81 +560,177 @@ class _VerseLine extends StatelessWidget {
       ),
     ));
 
+    if (!tappable) {
+      spans.add(TextSpan(
+        text: verse.text,
+        style: const TextStyle(fontSize: 17, height: 1.55, color: kInk),
+      ));
+      return Text.rich(TextSpan(children: spans));
+    }
+
+    // Pre-compute phrasal match ranges (char offsets in verse.text) by scanning
+    // for the exact phrase strings. Phrases stored case-preserved; we match
+    // case-insensitively but keep original char offsets.
+    final lowerText = verse.text.toLowerCase();
+    // ranges: list of (startChar, endChar, phrasal)
+    final ranges = <_PhrasalRange>[];
+    for (final p in phrasals) {
+      final needle = p.phrase.toLowerCase();
+      int from = 0;
+      while (true) {
+        final idx = lowerText.indexOf(needle, from);
+        if (idx < 0) break;
+        ranges.add(_PhrasalRange(idx, idx + needle.length, p));
+        from = idx + needle.length;
+      }
+    }
+    ranges.sort((a, b) => a.start.compareTo(b.start));
+    // Remove overlaps (keep earliest).
+    final filtered = <_PhrasalRange>[];
+    int lastEnd = -1;
+    for (final r in ranges) {
+      if (r.start < lastEnd) continue;
+      filtered.add(r);
+      lastEnd = r.end;
+    }
+
+    final tokens = _tokenize(verse.text);
+
     for (final tok in tokens) {
-      if (tok.isWord) {
-        final key = tok.lowerStripped;
-        final entry = dict[key];
-        spans.add(WidgetSpan(
-          alignment: PlaceholderAlignment.baseline,
-          baseline: TextBaseline.alphabetic,
-          child: AnimatedBuilder(
-            animation: glossary,
-            builder: (context, _) {
-              final saved = entry != null && glossary.contains(entry.word);
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => _showWord(context, tok.original, entry, tok.trailingPunctuation),
-                onLongPress: () async {
-                  if (entry == null) {
-                    _showWord(context, tok.original, null, tok.trailingPunctuation);
-                    return;
-                  }
-                  await HapticFeedback.mediumImpact();
-                  await glossary.toggle(entry.word);
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                      duration: const Duration(milliseconds: 1400),
-                      content: Text(saved
-                          ? 'Removed "${entry.word}" from glossary'
-                          : 'Saved "${entry.word}" to glossary'),
-                    ));
-                  }
-                },
-                child: Container(
-                  decoration: BoxDecoration(
-                    border: Border(
-                      bottom: BorderSide(
-                        color: saved ? kGold : const Color(0xFFE0D9C2),
-                        width: saved ? 1.5 : 1.0,
-                      ),
-                    ),
-                  ),
-                  child: Text(
-                    tok.original,
-                    style: TextStyle(
-                      fontSize: 17,
-                      height: 1.55,
-                      color: kInk,
-                      fontWeight: saved ? FontWeight.w600 : FontWeight.w400,
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-        ));
-        if (tok.trailingPunctuation.isNotEmpty) {
-          spans.add(TextSpan(
-            text: tok.trailingPunctuation,
-            style: const TextStyle(fontSize: 17, height: 1.55, color: kInk),
-          ));
-        }
-        spans.add(const TextSpan(
-          text: ' ',
-          style: TextStyle(fontSize: 17, height: 1.55, color: kInk),
-        ));
-      } else {
+      if (!tok.isWord) {
         spans.add(TextSpan(
           text: tok.original,
           style: const TextStyle(fontSize: 17, height: 1.55, color: kInk),
         ));
+        continue;
       }
+      final inPhrasal = filtered.any((r) => tok.start >= r.start && tok.end <= r.end);
+      final phrasalHere =
+          filtered.firstWhere((r) => tok.start >= r.start && tok.end <= r.end,
+              orElse: () => _PhrasalRange(-1, -1, const PhrasalEntry(0, 0, '', '')));
+
+      final key = tok.lowerStripped;
+      final entry = dict[key];
+      spans.add(WidgetSpan(
+        alignment: PlaceholderAlignment.baseline,
+        baseline: TextBaseline.alphabetic,
+        child: AnimatedBuilder(
+          animation: glossary,
+          builder: (context, _) {
+            final saved = entry != null && glossary.contains(entry.word);
+            final underlineColor = inPhrasal
+                ? kPhrasal
+                : (saved ? kGold : const Color(0xFFE0D9C2));
+            final underlineWidth = inPhrasal ? 1.8 : (saved ? 1.5 : 1.0);
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                if (inPhrasal && phrasalHere.phrasal.phrase.isNotEmpty) {
+                  _showPhrasal(context, phrasalHere.phrasal);
+                } else {
+                  _showWord(context, tok.original, entry);
+                }
+              },
+              onLongPress: () async {
+                if (entry == null) {
+                  _showWord(context, tok.original, null);
+                  return;
+                }
+                await HapticFeedback.mediumImpact();
+                await glossary.toggle(entry.word);
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    duration: const Duration(milliseconds: 1400),
+                    content: Text(saved
+                        ? 'Removed "${entry.word}" from glossary'
+                        : 'Saved "${entry.word}" to glossary'),
+                  ));
+                }
+              },
+              child: Container(
+                decoration: BoxDecoration(
+                  border: Border(
+                    bottom: BorderSide(
+                      color: underlineColor,
+                      width: underlineWidth,
+                    ),
+                  ),
+                ),
+                child: Text(
+                  tok.original,
+                  style: TextStyle(
+                    fontSize: 17,
+                    height: 1.55,
+                    color: inPhrasal ? kPhrasal : kInk,
+                    fontWeight: (saved || inPhrasal) ? FontWeight.w600 : FontWeight.w400,
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ));
+      if (tok.trailingPunctuation.isNotEmpty) {
+        spans.add(TextSpan(
+          text: tok.trailingPunctuation,
+          style: const TextStyle(fontSize: 17, height: 1.55, color: kInk),
+        ));
+      }
+      spans.add(const TextSpan(
+        text: ' ',
+        style: TextStyle(fontSize: 17, height: 1.55, color: kInk),
+      ));
     }
 
     return Text.rich(TextSpan(children: spans));
   }
 
-  void _showWord(BuildContext context, String original, WordEntry? entry, String trailing) {
+  void _showPhrasal(BuildContext context, PhrasalEntry p) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: kCream,
+      showDragHandle: true,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) {
+        return Padding(
+          padding: EdgeInsets.fromLTRB(22, 4, 22, 22 + MediaQuery.of(ctx).viewInsets.bottom),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.link_rounded, size: 18, color: kPhrasal),
+                  const SizedBox(width: 6),
+                  const Text('PHRASAL VERB',
+                      style: TextStyle(fontSize: 11, color: kPhrasal, letterSpacing: 1.3, fontWeight: FontWeight.w800)),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(p.phrase,
+                  style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w700, color: kInk)),
+              const SizedBox(height: 8),
+              _CopyRow(label: 'PL', value: p.pl, style: const TextStyle(fontSize: 18, color: kInk)),
+              const SizedBox(height: 12),
+              Row(children: [
+                const Icon(Icons.menu_book_rounded, size: 14, color: kMuted),
+                const SizedBox(width: 4),
+                Text('$bookName $chapterNumber:${p.verse}', style: const TextStyle(fontSize: 12, color: kMuted)),
+              ]),
+              const SizedBox(height: 14),
+              const Text(
+                'Auto-saved to glossary by chapter.',
+                style: TextStyle(fontSize: 12, color: kMuted, fontStyle: FontStyle.italic),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _showWord(BuildContext context, String original, WordEntry? entry) {
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: kCream,
@@ -440,7 +757,7 @@ class _VerseLine extends StatelessWidget {
                 Row(children: [
                   const Icon(Icons.menu_book_rounded, size: 14, color: kMuted),
                   const SizedBox(width: 4),
-                  Text('Matthew ${chapterNumber}:${verse.number}', style: const TextStyle(fontSize: 12, color: kMuted)),
+                  Text('$bookName $chapterNumber:${verse.number}', style: const TextStyle(fontSize: 12, color: kMuted)),
                 ]),
                 const SizedBox(height: 14),
                 AnimatedBuilder(
@@ -472,11 +789,6 @@ class _VerseLine extends StatelessWidget {
                   'No dictionary entry for this token.',
                   style: TextStyle(color: kMuted),
                 ),
-                const SizedBox(height: 6),
-                const Text(
-                  'If this looks like a word (not punctuation), please report it.',
-                  style: TextStyle(fontSize: 12, color: kMuted),
-                ),
               ],
             ],
           ),
@@ -484,6 +796,13 @@ class _VerseLine extends StatelessWidget {
       },
     );
   }
+}
+
+class _PhrasalRange {
+  final int start;
+  final int end;
+  final PhrasalEntry phrasal;
+  const _PhrasalRange(this.start, this.end, this.phrasal);
 }
 
 class _CopyRow extends StatelessWidget {
@@ -530,42 +849,77 @@ class GlossaryScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Phrasal verbs grouped by chapter (Matthew only, auto-populated)
+    final phrasalByChapter = <int, List<PhrasalEntry>>{};
+    for (final p in data.phrasals) {
+      phrasalByChapter.putIfAbsent(p.chapter, () => []).add(p);
+    }
+    final phrasalChapters = phrasalByChapter.keys.toList()..sort();
+
     return Scaffold(
       appBar: AppBar(title: const Text('Glossary')),
       body: AnimatedBuilder(
         animation: glossary,
         builder: (context, _) {
           final words = glossary.saved.toList()..sort();
-          if (words.isEmpty) {
-            return const Center(
-              child: Padding(
-                padding: EdgeInsets.all(32),
-                child: Text(
-                  'Your glossary is empty.\n\nLong-press a word in Matthew to save it here.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: kMuted, height: 1.4),
-                ),
-              ),
-            );
-          }
           return ListView(
-            padding: const EdgeInsets.fromLTRB(0, 8, 0, 24),
+            padding: const EdgeInsets.fromLTRB(0, 4, 0, 24),
             children: [
-              _BookHeader(name: data.book.name, count: words.length),
-              ...words.map((w) {
-                final e = data.dict[w];
-                return ListTile(
-                  dense: true,
-                  title: Text(w, style: const TextStyle(fontWeight: FontWeight.w600, color: kInk)),
-                  subtitle: e == null
-                      ? null
-                      : Text('/${e.ipa}/  ·  ${e.pl}',
-                          style: const TextStyle(fontSize: 13, color: kMuted)),
-                  trailing: IconButton(
-                    icon: const Icon(Icons.close_rounded, color: kMuted),
-                    tooltip: 'Remove',
-                    onPressed: () => glossary.toggle(w),
+              _GlossarySection(title: 'Saved Words · Matthew', count: words.length),
+              if (words.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(20, 8, 20, 16),
+                  child: Text(
+                    'Long-press a word in Matthew to save it here.',
+                    style: TextStyle(color: kMuted, height: 1.4, fontSize: 13),
                   ),
+                )
+              else
+                ...words.map((w) {
+                  final e = data.dict[w];
+                  return ListTile(
+                    dense: true,
+                    title: Text(w, style: const TextStyle(fontWeight: FontWeight.w600, color: kInk)),
+                    subtitle: e == null
+                        ? null
+                        : Text('/${e.ipa}/  ·  ${e.pl}',
+                            style: const TextStyle(fontSize: 13, color: kMuted)),
+                    trailing: IconButton(
+                      icon: const Icon(Icons.close_rounded, color: kMuted),
+                      tooltip: 'Remove',
+                      onPressed: () => glossary.toggle(w),
+                    ),
+                  );
+                }),
+              const SizedBox(height: 8),
+              _GlossarySection(
+                title: 'Phrasal Verbs · Matthew',
+                count: data.phrasals.length,
+                subtitle: 'Auto, grouped by chapter',
+              ),
+              ...phrasalChapters.map((ch) {
+                final entries = phrasalByChapter[ch]!;
+                return ExpansionTile(
+                  tilePadding: const EdgeInsets.symmetric(horizontal: 20),
+                  title: Text('Chapter $ch',
+                      style: const TextStyle(fontWeight: FontWeight.w700, color: kInk)),
+                  subtitle: Text('${entries.length} phrase${entries.length == 1 ? '' : 's'}',
+                      style: const TextStyle(fontSize: 12, color: kMuted)),
+                  childrenPadding: const EdgeInsets.only(bottom: 8),
+                  children: entries.map((p) {
+                    return ListTile(
+                      dense: true,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 0),
+                      leading: SizedBox(
+                        width: 28,
+                        child: Text('${p.verse}',
+                            style: const TextStyle(fontSize: 12, color: kGold, fontWeight: FontWeight.w700)),
+                      ),
+                      title: Text(p.phrase,
+                          style: const TextStyle(fontWeight: FontWeight.w600, color: kPhrasal)),
+                      subtitle: Text(p.pl, style: const TextStyle(fontSize: 13, color: kMuted)),
+                    );
+                  }).toList(),
                 );
               }),
             ],
@@ -576,28 +930,39 @@ class GlossaryScreen extends StatelessWidget {
   }
 }
 
-class _BookHeader extends StatelessWidget {
-  final String name;
+class _GlossarySection extends StatelessWidget {
+  final String title;
   final int count;
-  const _BookHeader({required this.name, required this.count});
+  final String? subtitle;
+  const _GlossarySection({required this.title, required this.count, this.subtitle});
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 6),
-      child: Row(
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(name.toUpperCase(),
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1.2, color: kAccent)),
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            decoration: BoxDecoration(
-              color: const Color(0xFFE8DFC4),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Text('$count',
-                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: kInk)),
+          Row(
+            children: [
+              Text(title.toUpperCase(),
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: 1.2, color: kAccent)),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE8DFC4),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text('$count',
+                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: kInk)),
+              ),
+            ],
           ),
+          if (subtitle != null) ...[
+            const SizedBox(height: 2),
+            Text(subtitle!,
+                style: const TextStyle(fontSize: 11, color: kMuted, fontStyle: FontStyle.italic)),
+          ],
         ],
       ),
     );
@@ -610,8 +975,10 @@ class _Tok {
   final bool isWord;
   final String lowerStripped;
   final String trailingPunctuation;
-  _Tok.word(this.original, this.lowerStripped, this.trailingPunctuation) : isWord = true;
-  _Tok.raw(this.original)
+  final int start;
+  final int end;
+  _Tok.word(this.original, this.lowerStripped, this.trailingPunctuation, this.start, this.end) : isWord = true;
+  _Tok.raw(this.original, this.start, this.end)
       : isWord = false,
         lowerStripped = '',
         trailingPunctuation = '';
@@ -626,13 +993,13 @@ List<_Tok> _tokenize(String text) {
     final match = _wordRe.matchAsPrefix(text, i);
     if (match != null) {
       final raw = match.group(0)!;
-      int j = match.end;
-      final trailStart = j;
+      final wordEnd = match.end;
+      int j = wordEnd;
       while (j < text.length && _isWordTrailingPunct(text[j])) {
         j++;
       }
-      final trail = text.substring(trailStart, j);
-      tokens.add(_Tok.word(raw, _normalize(raw), trail));
+      final trail = text.substring(wordEnd, j);
+      tokens.add(_Tok.word(raw, _normalize(raw), trail, i, wordEnd));
       i = j;
     } else {
       int j = i;
@@ -640,7 +1007,7 @@ List<_Tok> _tokenize(String text) {
         j++;
       }
       if (j == i) j++;
-      tokens.add(_Tok.raw(text.substring(i, j)));
+      tokens.add(_Tok.raw(text.substring(i, j), i, j));
       i = j;
     }
   }
@@ -648,12 +1015,10 @@ List<_Tok> _tokenize(String text) {
 }
 
 bool _isWordTrailingPunct(String c) {
-  // keep punctuation attached visually to the word (no leading space before it)
   return ',.;:!?)]}'.contains(c) || c == '\u2019' || c == '\u2018';
 }
 
 String _normalize(String w) {
-  // Match the key used in dictionary.tsv (lowercased, apostrophes stripped).
   final lowered = w.toLowerCase();
   final buf = StringBuffer();
   for (final r in lowered.runes) {
